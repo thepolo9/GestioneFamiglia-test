@@ -1,23 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
     <linearGradient id="tg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2f7bff"/>
-      <stop offset="1" stop-color="#00a878"/>
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#ff5fb0"/>
+      <stop offset="1" stop-color="#e0007a"/>
     </linearGradient>
   </defs>
-  <!-- Sfondo: stesso gradient della produzione per coerenza visiva -->
+
+  <!-- Sfondo: gradient bianco → fucsia -->
   <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#tg)"/>
-  
-  <!-- Fiala da laboratorio (simbolo di test/sperimentazione) -->
-  <path d="M24 14 h16 v10 l-8 18 l-8 -18 z" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
-  <line x1="24" y1="14" x2="40" y2="14" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
-  
-  <!-- Liquido nella fiala -->
-  <path d="M26 28 l6 14 l6 -14" fill="#ff9500" opacity="0.85"/>
-  
-  <!-- Bolla di test (accento arancione invece di magenta) -->
-  <circle cx="47" cy="45" r="5" fill="#ff9500"/>
-  
-  <!-- Piccola "T" dentro la bolla per chiarire -->
-  <text x="47" y="48" font-family="system-ui, sans-serif" font-size="7" font-weight="700" fill="#fff" text-anchor="middle">T</text>
+  <!-- Bordo sottile per definire l'icona su sfondi chiari -->
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="none" stroke="#a8005c" stroke-width="1.5" opacity="0.55"/>
+
+  <!-- Lucchetto: fucsia scuro per contrasto sulla parte bianca -->
+  <path d="M40 22a12 12 0 1 0 0 20" fill="none" stroke="#8e0050" stroke-width="5" stroke-linecap="round"/>
+  <path d="M18 29h18M18 36h18" stroke="#8e0050" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- Cerchio in basso a destra: pieno, con la T bianca -->
+  <circle cx="47" cy="45" r="7" fill="#8e0050"/>
+  <text x="47" y="49" font-family="system-ui, -apple-system, sans-serif" font-size="9" font-weight="800" fill="#ffffff" text-anchor="middle">T</text>
 </svg>
