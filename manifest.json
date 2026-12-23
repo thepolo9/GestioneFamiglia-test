@@ -1,0 +1,15 @@
+{
+  "name": "GestioneFamiglia",
+  "short_name": "Famiglia",
+  "description": "Registro spese familiari: ricorrenti, una tantum, trasferimenti, 4 conti, export/import CSV, sync Firebase con verifica impostazioni integrata.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0a0f1c",
+  "theme_color": "#0a0f1c",
+  "lang": "it",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
