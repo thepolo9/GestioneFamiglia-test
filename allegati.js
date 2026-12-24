@@ -1,19 +1,48 @@
  /* ============================================================================
-   GestioneFamiglia — modulo ALLEGATI (v3)
-   Contenitore + dettaglio. Apertura pannelli con ridisegno del contenuto,
-   editing locale senza ridisegni: Tab funziona, le righe restano.
-   Campo note. Mese di addebito distinto dal mese delle spese.
-   Dettaglio parziale segnalato. Contenitori anche sui trasferimenti.
+   GestioneFamiglia — modulo ALLEGATI (v4)
+   Pannelli auto-gestiti: il modulo costruisce e apre le proprie finestre in un
+   contenitore dedicato, indipendente dal ridisegno del nucleo. Nessuna
+   finestra può più sparire o aprirsi vuota a causa di un render globale.
+   Editing locale: Tab stabile, righe persistenti, campo note, quadratura live.
    ========================================================================== */
 (function () {
   'use strict';
   var G = window.GF;
   if (!G) { if (window.console) console.error('[allegati] nucleo GF assente'); return; }
 
-  var AL = { initialized:false, src:'', ym:'', draft:null, soloCont:false, catAnno:new Date().getFullYear(), imp:null };
+  var AL = { ready:false, src:'', ym:'', draft:null, soloCont:false, catAnno:new Date().getFullYear(), imp:null, z:120 };
   var MODI = [['manuale','Manuale'],['dettaglio','Manuale con dettaglio'],['auto','Automatico da estratto']];
   var LS_ANAG='gf_classifica_v1';
 
+  /* ══════════ CONTENITORE DEDICATO ══════════ */
+  function host(){
+    var h=document.getElementById('alHost');
+    if(!h){ h=document.createElement('div'); h.id='alHost'; document.body.appendChild(h); }
+    return h;
+  }
+  function show(id,builder){
+    var h=host(), slot=document.getElementById('alslot_'+id);
+    if(!slot){ slot=document.createElement('div'); slot.id='alslot_'+id; h.appendChild(slot); }
+    var html='';
+    try{ html=builder(); }
+    catch(e){
+      if(window.console) console.error('[allegati] pannello '+id,e);
+      html='<div class="modal" id="'+id+'"><div class="mcard"><h2>Errore pannello <button class="icon x" data-close>✕</button></h2>'+
+challenge        '<p class="note warn">'+G.esc(e&&e.message?e.message:String(e))+'</p></div></div>';
+    }
+    slot.innerHTML=html;
+    var m=slot.querySelector('.modal');
+    if(!m) return false;
+    m.classList.add('open');
+    m.style.zIndex=String(++AL.z);
+    m.addEventListener('click',function(e){ if(e.target===m) m.classList.remove('open'); });
+    var f=m.querySelector('input:not([type=file]),select,button');
+    if(f) setTimeout(function(){ try{ f.focus(); }catch(e){} },50);
+    return true;
+  }
+  function hide(id){ var s=document.getElementById('alslot_'+id); if(s){ var m=s.querySelector('.modal'); if(m) m.classList.remove('open'); } }
+
+  /* ══════════ DATI ══════════ */
   function rec(src){ return G.S.spese.find(function(x){return x.id===src;}) || G.S.movimenti.find(function(x){return x.id===src;}) || null; }
   function modOf(r){ return r&&r.extra&&r.extra.mod ? r.extra.mod : 'manuale'; }
   function isCont(r){ return modOf(r)!=='manuale'; }
@@ -22,12 +51,12 @@
   function rowsOf(r,ym){ var b=bucket(r,ym); return b&&Array.isArray(b.rows)?b.rows:[]; }
   function sumRows(rows){ return (rows||[]).reduce(function(a,x){return a+(Number(x.imp)||0);},0); }
   function quad(r,ym){ var rows=rowsOf(r,ym),sum=sumRows(rows),tot=Math.abs(G.effImporto(r,ym)); return {rows:rows.length,sum:sum,tot:tot,delta:tot-sum,ok:Math.abs(tot-sum)<0.005}; }
-  function mesiSpesa(r){ if(!r||!r.frequenza) return []; return G.expand(r,G.fromIso(r.dataInizio),G.fromIso(r.dataFine)).map(function(o){return o.ym;}); }
+  function mesiSpesa(r){ if(!r||!r.frequenza) return []; try{ return G.expand(r,G.fromIso(r.dataInizio),G.fromIso(r.dataFine)).map(function(o){return o.ym;}); }catch(e){ return []; } }
   function contenitori(){ return G.S.spese.filter(isCont).concat(G.S.movimenti.filter(isCont)); }
   function copertura(r){ var ms=mesiSpesa(r),map=detMap(r); var c=ms.filter(function(m){return map[m]&&map[m].rows&&map[m].rows.length;}); return {tot:ms.length,coperti:c.length,vuoti:ms.length-c.length}; }
   function hash(s){ var h=5381,i=s.length; while(i) h=(h*33)^s.charCodeAt(--i); return (h>>>0).toString(36); }
   function completo(r,ym){ var b=bucket(r,ym); return !!(b&&b.completo); }
-  function ymCorrente(r){ return r&&r.data ? r.data.slice(0,7) : G.iso(new Date()).slice(0,7); }
+  function ymCorrente(r){ return r&&r.data ? String(r.data).slice(0,7) : G.iso(new Date()).slice(0,7); }
 
   function anagrafica(){ try{ var d=JSON.parse(localStorage.getItem(LS_ANAG)); return d&&Array.isArray(d.fornitori)?d.fornitori:[]; }catch(e){ return []; } }
   function norm(s){
@@ -71,10 +100,62 @@
     if(mod==='auto') syncAuto(r);
   }
 
+  /* ══════════ APERTURA ══════════ */
+  function apriMese(src,ym){
+    var r=rec(src);
+    if(!r){ G.toast('Voce non trovata','err'); return; }
+    AL.src=src;
+    AL.ym=ym||mesiSpesa(r)[0]||ymCorrente(r);
+    var b=bucket(r,AL.ym);
+    AL.draft={ rows:JSON.parse(JSON.stringify(rowsOf(r,AL.ym))), completo:completo(r,AL.ym), file:(b&&b.file)||'', hash:(b&&b.hash)||'' };
+    show('mAlMese',panelMese);
+  }
+  function riapri(){ show('mAlMese',panelMese); }
+  function commitDraft(msg){
+    var r=rec(AL.src); if(!r||!AL.draft) return false;
+    var d=AL.draft, ym=AL.ym;
+    G.mutate(function(){
+      r.extra=r.extra||{}; r.extra.det=r.extra.det||{};
+      if(!d.rows.length) delete r.extra.det[ym];
+      else r.extra.det[ym]={rows:d.rows,completo:d.completo,file:d.file,hash:d.hash,ts:Date.now()};
+      if(modOf(r)==='auto') syncAuto(r);
+      G.cloudSet(G.recordCol(r),r);
+    },msg||'Dettaglio salvato');
+    var b2=bucket(r,ym);
+    AL.draft={ rows:JSON.parse(JSON.stringify(rowsOf(r,ym))), completo:completo(r,ym), file:(b2&&b2.file)||'', hash:(b2&&b2.hash)||'' };
+    return true;
+  }
+  function raccogli(){
+    if(!AL.draft) return;
+    document.querySelectorAll('#mAlMese .al-row[data-i]').forEach(function(row){
+      var x=AL.draft.rows[+row.dataset.i]; if(!x) return;
+      x.data=row.querySelector('.al-rd').value||x.data;
+      x.desc=row.querySelector('.al-rx').value;
+      x.imp=parseFloat(row.querySelector('.al-ri').value)||0;
+      x.nota=row.querySelector('.al-rn').value;
+      x.cat=row.querySelector('.al-rc').value;
+      x.met=row.querySelector('.al-rm').value;
+      x.detr=row.querySelector('.al-rk').value;
+    });
+    var ck=document.getElementById('alCompleto'); if(ck) AL.draft.completo=ck.checked;
+  }
+  function aggiornaQuad(){
+    if(!AL.draft) return;
+    var r=rec(AL.src); if(!r) return;
+    var sum=sumRows(AL.draft.rows),tot=Math.abs(G.effImporto(r,AL.ym)),delta=tot-sum;
+    G.setText('alQSum',G.money(sum)); G.setText('alQN',G.fmtInt(AL.draft.rows.length));
+    var d=document.getElementById('alQDelta'); if(d){ d.textContent=G.money(delta); d.className=Math.abs(delta)<0.005?'pos':'tra'; }
+  }
+
+  /* ══════════ STILI ══════════ */
   function injectStyle(){
     if(document.getElementById('al-style')) return;
     var s=document.createElement('style'); s.id='al-style';
     s.textContent=[
+      'body.locked #alHost{visibility:hidden!important;pointer-events:none!important}',
+      '#alHost .modal{position:fixed;inset:0;display:none;place-items:center;background:var(--scrim);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);padding:16px}',
+      '#alHost .modal.open{display:grid}',
+      '@media (max-width:600px){#alHost .modal{padding:0;align-items:flex-end}}',
       '.tag.al-auto{color:var(--cyan);border-style:solid;font-weight:700}',
       '.tag.al-det{color:var(--cyan);border-style:dashed}',
       '.tag.al-delta{color:var(--warn);border-style:solid}',
@@ -114,39 +195,7 @@
   function catOpts(sel){ var f=G.fieldById('cat'); return opts((f&&f.options)||G.TAX_CAT,sel,'— categoria —'); }
   function metOpts(sel){ var f=G.fieldById('met'); return opts((f&&f.options)||G.TAX_MET,sel,'— metodo —'); }
 
-  /* ══════════ APERTURA PANNELLI ══════════
-     Unica via: imposta il contesto, ridisegna il contenuto, poi apre.
-     I campi di digitazione non ridisegnano mai: il Tab resta stabile. */
-  function apri(sel){ G.refresh(); G.openM(sel); }
-  function apriMese(src,ym){
-    var r=rec(src); if(!r) { G.toast('Voce non trovata','err'); return; }
-    AL.src=src;
-    AL.ym=ym||mesiSpesa(r)[0]||ymCorrente(r);
-    var b=bucket(r,AL.ym);
-    AL.draft={
-      rows:JSON.parse(JSON.stringify(rowsOf(r,AL.ym))),
-      completo:completo(r,AL.ym),
-      file:(b&&b.file)||'', hash:(b&&b.hash)||''
-    };
-    apri('#mAlMese');
-  }
-  function riapriMese(){ apri('#mAlMese'); }
-  function commitDraft(msg){
-    var r=rec(AL.src); if(!r||!AL.draft) return false;
-    var d=AL.draft, ym=AL.ym;
-    G.mutate(function(){
-      r.extra=r.extra||{}; r.extra.det=r.extra.det||{};
-      if(!d.rows.length) delete r.extra.det[ym];
-      else r.extra.det[ym]={rows:d.rows,completo:d.completo,file:d.file,hash:d.hash,ts:Date.now()};
-      if(modOf(r)==='auto') syncAuto(r);
-      G.cloudSet(G.recordCol(r),r);
-    },msg||'Dettaglio salvato');
-    var b2=bucket(r,ym);
-    AL.draft={ rows:JSON.parse(JSON.stringify(rowsOf(r,ym))), completo:completo(r,ym), file:(b2&&b2.file)||'', hash:(b2&&b2.hash)||'' };
-    return true;
-  }
-
-  /* ══════════ HOOK RIGHE ══════════ */
+  /* ══════════ HOOK ══════════ */
   G.on('row.tags',function(o){
     var r=rec(o.src); if(!r||!isCont(r)) return [];
     var out=[],mod=modOf(r);
@@ -169,7 +218,6 @@
   G.on('row.filter',function(list){ if(!AL.soloCont) return null; return list.filter(function(o){ return isCont(rec(o.src)); }); });
   G.on('analysis.groups',function(){ return [['al-mod','Modalità importo']]; });
   G.on('analysis.key',function(o,g){ if(g!=='al-mod') return null; var m=modOf(rec(o.src)); return (MODI.find(function(x){return x[0]===m;})||['',m])[1]; });
-
   G.on('fisco.rows',function(anno){
     var out=[];
     contenitori().forEach(function(r){
@@ -210,31 +258,31 @@
       return '<div class="al-cont" data-src="'+G.esc(r.id)+'"><div class="hd"><b>'+G.esc(r.nome)+'</b>'+
         '<span class="tag '+(mod==='auto'?'al-auto':'al-det')+'">'+G.esc((MODI.find(function(x){return x[0]===mod;})||['',mod])[1])+'</span>'+
         '<span style="font-size:11px;color:var(--muted)">'+G.esc(r.banca+'-'+r.conto)+'</span><span style="flex:1"></span>'+
-        '<button class="mini al-open">⚙ Gestisci</button></div>'+
+        '<button class="mini primary al-open">⚙ Apri dettaglio</button></div>'+
         '<div class="meta">'+(cov.tot?(G.fmtInt(cov.coperti)+'/'+G.fmtInt(cov.tot)+' mesi coperti · '):'')+G.fmtInt(n)+' righe'+(cov.vuoti?' · <b style="color:var(--warn)">'+G.fmtInt(cov.vuoti)+' da caricare</b>':'')+'</div>'+
         '<div class="al-bar"><i style="width:'+pct+'%"></i></div></div>';
     }).join('');
     var cand=G.S.spese.filter(function(r){ return !isCont(r); }).concat(G.S.movimenti.filter(function(r){ return !isCont(r); }));
     return '<div class="modal" id="mAlCont"><div class="mcard wide"><h2>Voci con dettaglio <button class="icon x" data-close>✕</button></h2>'+
-      '<p class="note">Una sola riga nel registro. Con «Automatico» il totale si calcola dal dettaglio marcato completo e resta <b>0 e giallo</b> finché non lo carichi. Con «Manuale con dettaglio» il totale lo inserisci tu e l\'allegato mostra la quadratura. Funziona anche sui trasferimenti (prepagata).</p>'+
-      '<div style="display:flex;gap:8px;margin-bottom:10px"><button class="mini '+(AL.soloCont?'on':'')+'" id="alFilter">☰ Solo contenitori</button>'+
+      '<p class="note">Una sola riga nel registro. «Manuale con dettaglio»: il totale lo inserisci tu e alleghi le componenti. «Automatico da estratto»: il totale si calcola dal dettaglio marcato completo e resta <b>0 e giallo</b> finché non lo carichi. Funziona anche sui trasferimenti (prepagata).</p>'+
+      '<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap"><button class="mini '+(AL.soloCont?'on':'')+'" id="alFilter">☰ Solo contenitori</button>'+
       '<button class="mini" id="alCatTot">📊 Totali per categoria reale</button></div>'+
       '<div style="max-height:38vh;overflow-y:auto">'+(rows||'<div class="al-empty">Nessun contenitore: converti una voce qui sotto.</div>')+'</div>'+
       '<div class="an-sub">Converti una voce esistente</div><div class="fgrid">'+
       '<div class="field"><label>Voce</label><select id="alConvSrc">'+opts(cand.map(function(r){return [r.id,r.nome+' · '+r.banca+'-'+r.conto];}),'','— scegli —')+'</select></div>'+
-      '<div class="field"><label>Modalità</label><select id="alConvMod">'+opts(MODI.slice(1),'auto','')+'</select></div></div>'+
-      '<div class="mfoot" style="justify-content:flex-start"><button class="primary" id="alConv">⚙ Converti</button></div>'+
+      '<div class="field"><label>Modalità</label><select id="alConvMod">'+opts(MODI.slice(1),'dettaglio','')+'</select></div></div>'+
+      '<div class="mfoot" style="justify-content:flex-start"><button class="primary" id="alConv">⚙ Converti e apri</button></div>'+
       '<div class="mfoot"><button class="primary" data-close>Chiudi</button></div></div></div>';
   }
 
   function panelMese(){
     var r=rec(AL.src);
-    if(!r||!AL.draft) return '<div class="modal" id="mAlMese"><div class="mcard wide"><h2>Dettaglio <button class="icon x" data-close>✕</button></h2><div class="al-empty">Nessuna voce selezionata: apri il dettaglio da una voce o dall\'elenco contenitori.</div><div class="mfoot"><button id="alBack">← Elenco</button><button class="primary" data-close>Chiudi</button></div></div></div>';
+    if(!r||!AL.draft) return '<div class="modal" id="mAlMese"><div class="mcard wide"><h2>Dettaglio <button class="icon x" data-close>✕</button></h2><div class="al-empty">Nessuna voce selezionata.</div><div class="mfoot"><button id="alBack">← Elenco</button><button class="primary" data-close>Chiudi</button></div></div></div>';
     var ym=AL.ym,mod=modOf(r),rows=AL.draft.rows,sum=sumRows(rows),tot=Math.abs(G.effImporto(r,ym));
     var miss=rows.filter(function(x){return !x.cat;}).length;
     var mesi=mesiSpesa(r),map=detMap(r);
     var strip=mesi.length?mesi.map(function(m){ var has=map[m]&&map[m].rows&&map[m].rows.length;
-      return '<button class="al-mese'+(has?' has':'')+(m===ym?' cur':'')+'" data-ym="'+m+'">'+m+'</button>'; }).join(''):'<span class="note" style="padding:5px 9px">Movimento una tantum: il dettaglio è unico.</span>';
+      return '<button class="al-mese'+(has?' has':'')+(m===ym?' cur':'')+'" data-ym="'+m+'">'+m+'</button>'; }).join(''):'<span class="note" style="padding:5px 9px">Movimento una tantum: dettaglio unico.</span>';
     var rws=rows.map(function(x,i){
       return '<div class="al-row'+(x.cat?'':' miss')+'" data-i="'+i+'">'+
         '<input type="date" class="al-rd" value="'+G.esc(x.data)+'">'+
@@ -253,14 +301,14 @@
       '<div class="t"><small>Somma dettaglio</small><b id="alQSum">'+G.money(sum)+'</b></div>'+
       '<div class="t"><small>Differenza</small><b id="alQDelta" class="'+(Math.abs(delta)<0.005?'pos':'tra')+'">'+G.money(delta)+'</b></div>'+
       '<div class="t"><small>Righe</small><b id="alQN">'+G.fmtInt(rows.length)+'</b></div></div>'+
-      (mod==='auto'?'<p class="al-ok">Automatico: il totale è la somma del dettaglio marcato completo. Senza dettaglio completo resta 0 e giallo. Metodo «Carta di credito» ereditato.</p>'
-        :(Math.abs(delta)<0.005?'<p class="al-ok">Il dettaglio quadra con il totale.</p>':'<div class="al-warn">Mancano '+G.money(delta)+' rispetto al totale inserito a mano.</div>'))+
+      (mod==='auto'?'<p class="al-ok">Automatico: il totale è la somma del dettaglio marcato completo. Senza dettaglio completo resta 0 e giallo.</p>'
+        :(Math.abs(delta)<0.005?'<p class="al-ok">Il dettaglio quadra con il totale.</p>':'<div class="al-warn">Differenza di '+G.money(delta)+' rispetto al totale inserito a mano.</div>'))+
       (miss?'<div class="al-warn">'+G.fmtInt(miss)+' righe senza categoria: escluse dai totali e dal 730 finché non le assegni.</div>':'')+
-      '<p class="note">Le date delle righe restano quelle reali delle spese. Il totale viene imputato al <b>mese di addebito</b> ('+G.ymLabel(ym)+'), non al mese delle singole spese.</p>'+
+      '<p class="note">Le date delle righe restano quelle reali delle spese. Il totale è imputato al <b>mese di addebito</b> ('+G.ymLabel(ym)+').</p>'+
       '<label class="switch al-sw" style="margin:8px 0"><span class="sl">Dettaglio completo di questo mese</span><input type="checkbox" id="alCompleto"'+(AL.draft.completo?' checked':'')+'><span class="track"></span></label>'+
       '<div class="mfoot" style="justify-content:flex-start">'+
-      '<button class="primary" id="alImp">⬇ Carica CSV estratto</button>'+
       '<button id="alAddRow">＋ Riga manuale</button>'+
+      '<button class="primary" id="alImp">⬇ Carica CSV estratto</button>'+
       '<button id="alAutoCat">✦ Riconosci fornitori</button>'+
       '<button id="alBulkCat">⚙ Categoria alle vuote</button>'+
       (rows.length?'<button class="danger" id="alDelMese">🗑 Svuota</button>':'')+
@@ -268,7 +316,7 @@
       '<button class="primary" id="alSave">💾 Salva dettaglio</button></div>'+
       '<input type="file" id="alFile" accept=".csv,.txt" class="hide">'+
       '<div class="al-row head" style="margin-top:10px"><span>Data</span><span>Descrizione</span><span>Importo</span><span>Note</span><span>Categoria</span><span>Metodo</span><span>730</span><span></span></div>'+
-      '<div style="max-height:34vh;overflow-y:auto">'+(rws||'<div class="al-empty">Nessuna riga: carica l\'estratto o aggiungine una.</div>')+'</div>'+
+      '<div style="max-height:34vh;overflow-y:auto">'+(rws||'<div class="al-empty">Nessuna riga: premi «＋ Riga manuale» o carica l\'estratto.</div>')+'</div>'+
       '<div class="an-sub">Impostazioni voce</div><div class="fgrid">'+
       '<div class="field"><label>Modalità importo</label><select id="alMod">'+opts(MODI,mod,'')+'</select></div>'+
       '<div class="field"><label>&nbsp;</label><button class="mini" id="alBack" style="width:100%">← Elenco contenitori</button></div></div>'+
@@ -291,9 +339,9 @@
         '<button class="icon danger al-idel">✕</button></div>';
     }).join('');
     return '<div class="modal" id="mAlImp"><div class="mcard wide"><h2>Anteprima estratto · '+G.esc(r?r.nome:'')+' <button class="icon x" data-close>✕</button></h2>'+
-      '<p class="note">File <b>'+G.esc(im.file)+'</b> · '+G.fmtInt(im.rows.length)+' righe · totale '+G.money(tot)+'. Le righe entrano nel mese di addebito <b>'+G.ymLabel(im.ym)+'</b> con le loro date reali.</p>'+
+      '<p class="note">File <b>'+G.esc(im.file)+'</b> · '+G.fmtInt(im.rows.length)+' righe · totale '+G.money(tot)+'. Mese di addebito: <b>'+G.ymLabel(im.ym)+'</b>.</p>'+
       (im.dup?'<div class="al-warn">File già caricato per '+G.esc(im.dup)+': confermando, il dettaglio di quel mese viene sostituito.</div>':'')+
-      (miss?'<div class="al-warn">'+G.fmtInt(miss)+' righe senza categoria: puoi importare comunque, restano da dettagliare.</div>':'<p class="al-ok">Tutte le righe hanno una categoria.</p>')+
+      (miss?'<div class="al-warn" id="alImpWarn">'+G.fmtInt(miss)+' righe senza categoria: puoi importare comunque, restano da dettagliare.</div>':'<p class="al-ok" id="alImpWarn">Tutte le righe hanno una categoria.</p>')+
       '<div class="mfoot" style="justify-content:flex-start"><button id="alImpRec">✦ Riconosci</button>'+
       '<select id="alImpBulk">'+catOpts('')+'</select><button id="alImpBulkGo">⚙ Alle vuote</button>'+
       '<label class="switch"><input type="checkbox" id="alImpFlip"'+(im.flip?' checked':'')+'><span class="track"></span><span class="sl">Inverti segno</span></label></div>'+
@@ -324,16 +372,14 @@
       '<div class="mfoot"><button class="primary" data-close>Chiudi</button></div></div></div>';
   }
 
-  G.on('panels.html',function(){ return panelCont()+panelMese()+panelImp()+panelCat(); });
-
-  /* ══════════ SEZIONE NEL DETTAGLIO ══════════ */
+  /* ══════════ DETTAGLIO VOCE ══════════ */
   G.on('drawer.sections',function(o,src){
     if(!src) return '';
     var mod=modOf(src),ym=o.ym||ymCorrente(src),q=quad(src,ym);
     return '<div class="hr"></div><div class="field"><label>Dettaglio allegato · '+G.ymLabel(ym)+'</label><div class="fgrid">'+
       '<div class="field"><label>Modalità importo</label><select id="alDwMod">'+opts(MODI,mod,'')+'</select></div>'+
       '<div class="field"><label>&nbsp;</label><button class="mini primary" id="alDwOpen" data-src="'+G.esc(src.id)+'" data-ym="'+G.esc(ym)+'" style="width:100%">📎 Apri dettaglio ('+G.fmtInt(q.rows)+')</button></div></div>'+
-      (isCont(src)?'<p class="note '+(q.ok||mod==='auto'?'ok':'warn')+'" style="margin-top:8px">Totale '+G.money(q.tot)+' · dettaglio '+G.money(q.sum)+' · Δ '+G.money(q.delta)+'</p>':'<p class="note" style="margin-top:8px">Attiva «con dettaglio» o «automatico» per allegare l\'estratto.</p>')+'</div>';
+      (isCont(src)?'<p class="note '+(q.ok||mod==='auto'?'ok':'warn')+'" style="margin-top:8px">Totale '+G.money(q.tot)+' · dettaglio '+G.money(q.sum)+' · Δ '+G.money(q.delta)+'</p>':'<p class="note" style="margin-top:8px">Scegli «Manuale con dettaglio» o «Automatico da estratto», poi premi «Apri dettaglio».</p>')+'</div>';
   });
 
   /* ══════════ PARSER ══════════ */
@@ -374,104 +420,91 @@
   function riconosciRows(rows){ var n=0; rows.forEach(function(x){ var f=riconosci(x.desc);
     if(f){ x.forn=f.nome; if(!x.cat&&!f.multi&&f.cat){x.cat=f.cat;n++;} if(!x.met&&f.met) x.met=f.met; if(f.detraibile&&!x.detr) x.detr='Sì'; } }); return n; }
 
-  function aggiornaQuad(){
-    if(!AL.draft) return;
-    var r=rec(AL.src); if(!r) return;
-    var sum=sumRows(AL.draft.rows),tot=Math.abs(G.effImporto(r,AL.ym)),delta=tot-sum;
-    G.setText('alQSum',G.money(sum)); G.setText('alQN',G.fmtInt(AL.draft.rows.length));
-    var d=document.getElementById('alQDelta'); if(d){ d.textContent=G.money(delta); d.className=Math.abs(delta)<0.005?'pos':'tra'; }
-  }
-  function leggiRiga(row,x){
-    x.data=row.querySelector('.al-rd').value||x.data;
-    x.desc=row.querySelector('.al-rx').value;
-    x.imp=parseFloat(row.querySelector('.al-ri').value)||0;
-    x.nota=row.querySelector('.al-rn').value;
-    x.cat=row.querySelector('.al-rc').value;
-    x.met=row.querySelector('.al-rm').value;
-    x.detr=row.querySelector('.al-rk').value;
-  }
-  function raccogliRighe(){
-    if(!AL.draft) return;
-    document.querySelectorAll('#mAlMese .al-row[data-i]').forEach(function(row){
-      var x=AL.draft.rows[+row.dataset.i]; if(x) leggiRiga(row,x);
-    });
-    var ck=document.getElementById('alCompleto'); if(ck) AL.draft.completo=ck.checked;
-  }
-
   /* ══════════ EVENTI ══════════ */
   function bindOnce(){
     document.addEventListener('click',function(ev){
       var t=ev.target;
-      var cl=t.closest('#mAlCont [data-close],#mAlMese [data-close],#mAlImp [data-close],#mAlCat [data-close]');
-      if(cl){ var m=cl.closest('.modal'); if(m) m.classList.remove('open'); if(m&&m.id==='mAlMese') AL.draft=null; return; }
+      var cl=t.closest('#alHost [data-close]');
+      if(cl){ var m=cl.closest('.modal'); if(m){ m.classList.remove('open'); if(m.id==='mAlMese') AL.draft=null; } return; }
 
-      if(t.closest('#alBtn')){ apri('#mAlCont'); return; }
-      if(t.closest('#alFilter')){ AL.soloCont=!AL.soloCont; G.S.sel.clear(); apri('#mAlCont'); return; }
-      if(t.closest('#alCatTot')){ apri('#mAlCat'); return; }
+      if(t.closest('#alBtn')){ show('mAlCont',panelCont); return; }
+      if(t.closest('#alFilter')){ AL.soloCont=!AL.soloCont; G.S.sel.clear(); G.refresh(); show('mAlCont',panelCont); return; }
+      if(t.closest('#alCatTot')){ show('mAlCat',panelCat); return; }
       if(t.closest('#alCatExp')){ exportCat(); return; }
-      if(t.closest('#alBack')){ AL.draft=null; apri('#mAlCont'); return; }
+      if(t.closest('#alBack')){ AL.draft=null; hide('mAlMese'); show('mAlCont',panelCont); return; }
 
       if(t.closest('#alConv')){
-        var src=G.getVal('alConvSrc'),mod=G.getVal('alConvMod'); if(!src){ G.toast('Scegli una voce','warn'); return; }
+        var src=G.getVal('alConvSrc'),mod=G.getVal('alConvMod');
+        if(!src){ G.toast('Scegli una voce','warn'); return; }
         var r=rec(src); if(!r) return;
         G.mutate(function(){ setMod(r,mod); G.cloudSet(G.recordCol(r),r); },'Voce convertita: '+mod);
+        hide('mAlCont');
         apriMese(src,mesiSpesa(r)[0]||ymCorrente(r)); return;
       }
       var op=t.closest('.al-open');
-      if(op){ var id=op.closest('.al-cont').dataset.src,rr=rec(id); if(rr) apriMese(id,mesiSpesa(rr)[0]||ymCorrente(rr)); return; }
+      if(op){ var id=op.closest('.al-cont').dataset.src,rr=rec(id);
+        if(rr){ hide('mAlCont'); apriMese(id,mesiSpesa(rr)[0]||ymCorrente(rr)); } return; }
       var dw=t.closest('#alDwOpen');
       if(dw){ G.closeDrawer(); apriMese(dw.dataset.src,dw.dataset.ym); return; }
 
       var mb=t.closest('.al-mese');
-      if(mb&&AL.draft){ raccogliRighe(); commitDraft('Dettaglio salvato'); apriMese(AL.src,mb.dataset.ym); return; }
+      if(mb&&AL.draft){ raccogli(); commitDraft('Dettaglio salvato'); apriMese(AL.src,mb.dataset.ym); return; }
 
-      if(t.closest('#alAddRow')&&AL.draft){ raccogliRighe();
+      if(t.closest('#alAddRow')&&AL.draft){ raccogli();
         AL.draft.rows.push({id:G.uid(),data:AL.ym+'-15',desc:'',imp:0,nota:'',cat:'',met:'Carta di credito',int:'',detr:'',doc:'',forn:''});
-        riapriMese(); return; }
-      if(t.closest('#alAutoCat')&&AL.draft){ raccogliRighe(); var n=riconosciRows(AL.draft.rows); riapriMese(); G.toast(n+' categorie riconosciute'); return; }
+        riapri();
+        setTimeout(function(){ var last=document.querySelector('#mAlMese .al-row:last-child .al-rx'); if(last) last.focus(); },80);
+        return; }
+      if(t.closest('#alAutoCat')&&AL.draft){ raccogli(); var n=riconosciRows(AL.draft.rows); riapri(); G.toast(n+' categorie riconosciute'); return; }
       if(t.closest('#alBulkCat')&&AL.draft){ var cat=window.prompt('Categoria per tutte le righe che non l\'hanno:'); if(!cat) return;
-        raccogliRighe(); AL.draft.rows.forEach(function(x){ if(!x.cat) x.cat=cat.trim(); }); riapriMese(); return; }
+        raccogli(); AL.draft.rows.forEach(function(x){ if(!x.cat) x.cat=cat.trim(); }); riapri(); return; }
       if(t.closest('#alDelMese')&&AL.draft){ if(!window.confirm('Svuotare il dettaglio del mese?')) return;
-        AL.draft.rows=[]; AL.draft.completo=false; riapriMese(); return; }
-      if(t.closest('#alSetTot')&&AL.draft){ raccogliRighe(); var r2=rec(AL.src),s=sumRows(AL.draft.rows);
+        AL.draft.rows=[]; AL.draft.completo=false; riapri(); return; }
+      if(t.closest('#alSetTot')&&AL.draft){ raccogli(); var r2=rec(AL.src),s=sumRows(AL.draft.rows);
         commitDraft('Dettaglio salvato');
         G.mutate(function(){ r2.importiMensili=Object.assign({},r2.importiMensili); r2.importiMensili[AL.ym]=-Math.abs(s); G.cloudSet(G.recordCol(r2),r2); },'Totale allineato al dettaglio');
-        riapriMese(); return; }
-      if(t.closest('#alSave')&&AL.draft){ raccogliRighe(); commitDraft('Dettaglio salvato'); riapriMese(); return; }
+        riapri(); return; }
+      if(t.closest('#alSave')&&AL.draft){ raccogli(); commitDraft('Dettaglio salvato'); riapri(); return; }
 
       var rd=t.closest('.al-rdel');
-      if(rd&&AL.draft){ raccogliRighe(); AL.draft.rows.splice(+rd.closest('.al-row').dataset.i,1); riapriMese(); return; }
+      if(rd&&AL.draft){ raccogli(); AL.draft.rows.splice(+rd.closest('.al-row').dataset.i,1); riapri(); return; }
 
-      if(t.closest('#alImp')){ raccogliRighe(); var f=document.getElementById('alFile'); if(f) f.click(); return; }
-      if(t.closest('#alImpRec')&&AL.imp){ var n2=riconosciRows(AL.imp.rows); apri('#mAlImp'); G.toast(n2+' categorie riconosciute'); return; }
+      if(t.closest('#alImp')){ raccogli(); var f=document.getElementById('alFile'); if(f) f.click(); return; }
+      if(t.closest('#alImpRec')&&AL.imp){ var n2=riconosciRows(AL.imp.rows); show('mAlImp',panelImp); G.toast(n2+' categorie riconosciute'); return; }
       if(t.closest('#alImpBulkGo')&&AL.imp){ var c2=G.getVal('alImpBulk'); if(!c2){ G.toast('Scegli una categoria','warn'); return; }
-        AL.imp.rows.forEach(function(x){ if(!x.cat) x.cat=c2; }); apri('#mAlImp'); return; }
+        AL.imp.rows.forEach(function(x){ if(!x.cat) x.cat=c2; }); show('mAlImp',panelImp); return; }
       var idel=t.closest('.al-idel');
-      if(idel&&AL.imp){ AL.imp.rows.splice(+idel.closest('.al-row').dataset.i,1); apri('#mAlImp'); return; }
+      if(idel&&AL.imp){ AL.imp.rows.splice(+idel.closest('.al-row').dataset.i,1); show('mAlImp',panelImp); return; }
       if(t.closest('#alImpOk')&&AL.imp){ confirmImport(); return; }
     });
 
     document.addEventListener('change',function(ev){
       var t=ev.target;
       if(t.id==='alFile'){ readFile(t); return; }
-      if(t.id==='alCatAnno'){ AL.catAnno=parseInt(t.value,10); apri('#mAlCat'); return; }
+      if(t.id==='alCatAnno'){ AL.catAnno=parseInt(t.value,10); show('mAlCat',panelCat); return; }
       if(t.id==='alDwMod'){
-        var box=t.closest('#drawerBody'); if(!box) return;
         var btn=document.getElementById('alDwOpen'); if(!btn) return;
         var src=btn.dataset.src,v=t.value,r=rec(src); if(!r) return;
         G.mutate(function(){ setMod(r,v); G.cloudSet(G.recordCol(r),r); },'Modalità: '+v);
-        G.closeDrawer(); return;
+        G.closeDrawer(); apriMese(src,btn.dataset.ym); return;
       }
-      if(t.id==='alMod'&&AL.draft){ raccogliRighe(); var r3=rec(AL.src),v3=t.value;
+      if(t.id==='alMod'&&AL.draft){ raccogli(); var r3=rec(AL.src),v3=t.value;
         commitDraft('Dettaglio salvato');
         G.mutate(function(){ setMod(r3,v3); G.cloudSet(G.recordCol(r3),r3); },'Modalità: '+v3);
         apriMese(AL.src,AL.ym); return; }
       if(t.id==='alCompleto'&&AL.draft){ AL.draft.completo=t.checked; aggiornaQuad(); return; }
-      if(t.id==='alImpFlip'&&AL.imp){ AL.imp.flip=t.checked; AL.imp.rows.forEach(function(x){ x.imp=-x.imp; }); apri('#mAlImp'); return; }
+      if(t.id==='alImpFlip'&&AL.imp){ AL.imp.flip=t.checked; AL.imp.rows.forEach(function(x){ x.imp=-x.imp; }); show('mAlImp',panelImp); return; }
 
       var row=t.closest('#mAlMese .al-row[data-i]');
-      if(row&&AL.draft){ var x=AL.draft.rows[+row.dataset.i]; if(x){ leggiRiga(row,x); aggiornaQuad();
-        row.classList.toggle('miss',!x.cat); } return; }
+      if(row&&AL.draft){ var x=AL.draft.rows[+row.dataset.i]; if(x){
+        x.data=row.querySelector('.al-rd').value||x.data;
+        x.desc=row.querySelector('.al-rx').value;
+        x.imp=parseFloat(row.querySelector('.al-ri').value)||0;
+        x.nota=row.querySelector('.al-rn').value;
+        x.cat=row.querySelector('.al-rc').value;
+        x.met=row.querySelector('.al-rm').value;
+        x.detr=row.querySelector('.al-rk').value;
+        row.classList.toggle('miss',!x.cat); aggiornaQuad(); } return; }
 
       var irow=t.closest('#mAlImp .al-row[data-i]');
       if(irow&&AL.imp){ var ix=+irow.dataset.i,xx=AL.imp.rows[ix]; if(xx){
@@ -479,13 +512,9 @@
         if(t.classList.contains('al-im')) xx.met=t.value;
         if(t.classList.contains('al-ik')) xx.detr=t.value;
         if(t.classList.contains('al-in')) xx.nota=t.value;
-        var miss=AL.imp.rows.filter(function(z){return !z.cat;}).length;
-        var ok=document.getElementById('alImpOk'); if(ok) ok.disabled=false;
-        var w=document.querySelector('#mAlImp .al-warn');
-        if(w&&w.textContent.indexOf('senza categoria')>=0){
-          if(miss) w.textContent=G.fmtInt(miss)+' righe senza categoria: puoi importare comunque, restano da dettagliare.';
-          else { w.className='al-ok'; w.textContent='Tutte le righe hanno una categoria.'; }
-        }
+        var miss=AL.imp.rows.filter(function(z){return !z.cat;}).length,w=document.getElementById('alImpWarn');
+        if(w){ if(miss){ w.className='al-warn'; w.textContent=G.fmtInt(miss)+' righe senza categoria: puoi importare comunque, restano da dettagliare.'; }
+          else { w.className='al-ok'; w.textContent='Tutte le righe hanno una categoria.'; } }
         return; } }
     });
   }
@@ -500,7 +529,7 @@
       AL.imp={src:AL.src,ym:AL.ym,file:file.name,hash:h,rows:res.rows,flip:false,dup:dup.join(', ')};
       riconosciRows(AL.imp.rows);
       if(res.scartate) G.toast(res.scartate+' righe scartate','warn');
-      apri('#mAlImp'); input.value='';
+      show('mAlImp',panelImp); input.value='';
     };
     rd.readAsText(file);
   }
@@ -512,9 +541,7 @@
       if(modOf(r)==='auto') syncAuto(r);
       G.cloudSet(G.recordCol(r),r);
     },'Estratto importato: '+im.rows.length+' righe nel mese di '+G.ymLabel(im.ym));
-    AL.imp=null;
-    G.closeM('#mAlImp');
-    apriMese(im.src,im.ym);
+    AL.imp=null; hide('mAlImp'); apriMese(im.src,im.ym);
   }
   function exportCat(){
     var anno=AL.catAnno,cats={},ini=new Date(anno,0,1,12),fin=new Date(anno,11,31,12);
@@ -531,9 +558,10 @@
 
   /* ══════════ AVVIO ══════════ */
   function start(){
-    if(AL.initialized) return;
-    AL.initialized=true; injectStyle(); ensureCat(); bindOnce(); G.refresh();
+    if(AL.ready) return;
+    AL.ready=true; injectStyle(); ensureCat(); host(); bindOnce();
+    G.refresh();
   }
-  G.on('lifecycle.init',function(){ start(); G.toast('Modulo dettaglio attivo · '+contenitori().length+' contenitori'); });
-  if(G.S&&G.S.spese&&G.S.spese.length&&!AL.initialized) start();
+  G.on('lifecycle.init',function(){ start(); G.toast('Modulo dettaglio pronto · '+contenitori().length+' contenitori'); });
+  if(G.S&&G.S.spese&&G.S.spese.length&&!AL.ready) start();
 })();
