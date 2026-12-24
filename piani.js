@@ -1,9 +1,9 @@
  /* ============================================================================
-   GestioneFamiglia — modulo PIANI (v3)
-   Finanziamenti con calcolo ed estinzione, e piani MANUALI (PayPal 3 rate,
-   rateizzazioni): fornitore reale, rate a mano, nessun calcolo né legame.
-   Apertura pannelli con ridisegno del contenuto; la data si digita e il
-   calendario si apre perché i campi non ridisegnano. Banca e conto visibili.
+   GestioneFamiglia — modulo PIANI (v4)
+   Pannelli auto-gestiti in contenitore dedicato: indipendenti dal ridisegno
+   del nucleo. Finanziamenti con calcolo ed estinzione, piani MANUALI (PayPal,
+   rateizzazioni) con rate a mano. Data digitabile con calendario, risultati
+   aggiornati senza ricostruire i campi. Banca e conto sempre visibili.
    ========================================================================== */
 (function () {
   'use strict';
@@ -11,9 +11,40 @@
   if (!G) { if (window.console) console.error('[piani] nucleo GF assente'); return; }
 
   var LS_PN='gf_piani_v1';
-  var PN={ sims:[], initialized:false, src:'', est:null, nuovoTipo:'mutuo' };
+  var PN={ sims:[], ready:false, src:'', est:null, nuovoTipo:'mutuo', z:140 };
   var TIPI=[['mutuo','Mutuo prima casa'],['mutuo2','Mutuo seconda casa'],['prestito','Prestito / finanziamento'],['leasing','Leasing'],['manuale','Piano manuale (PayPal, rateizzazioni)']];
 
+  /* ══════════ CONTENITORE DEDICATO ══════════ */
+  function host(){
+    var h=document.getElementById('pnHost');
+    if(!h){ h=document.createElement('div'); h.id='pnHost'; document.body.appendChild(h); }
+    return h;
+  }
+  function show(id,builder){
+    var h=host(), slot=document.getElementById('pnslot_'+id);
+    if(!slot){ slot=document.createElement('div'); slot.id='pnslot_'+id; h.appendChild(slot); }
+    var html='';
+    try{ html=builder(); }
+    catch(e){
+      if(window.console) console.error('[piani] pannello '+id,e);
+      html='<div class="modal" id="'+id+'"><div class="mcard"><h2>Errore pannello <button class="icon x" data-close>✕</button></h2>'+
+        '<p class="note warn">'+G.esc(e&&e.message?e.message:String(e))+'</p></div></div>';
+    }
+    slot.innerHTML=html;
+    var m=slot.querySelector('.modal');
+    if(!m) return false;
+    m.classList.add('open');
+    m.style.zIndex=String(++PN.z);
+    m.addEventListener('click',function(e){ if(e.target===m) m.classList.remove('open'); });
+    var f=m.querySelector('input:not([type=file]),select,button');
+    if(f) setTimeout(function(){ try{ f.focus(); }catch(e){} },50);
+    return true;
+  }
+  function hide(id){ var s=document.getElementById('pnslot_'+id); if(s){ var m=s.querySelector('.modal'); if(m) m.classList.remove('open'); } }
+  function apriPiano(src){ PN.src=src; show('mPnEdit',panelEdit); }
+  function apriEst(src){ PN.src=src; PN.est=null; show('mPnEst',panelEst); }
+
+  /* ══════════ DATI ══════════ */
   function rec(src){ return G.S.spese.find(function(x){return x.id===src;})||G.S.movimenti.find(function(x){return x.id===src;})||null; }
   function pianoOf(r){ return r&&r.extra&&r.extra.piano&&Array.isArray(r.extra.piano.righe)?r.extra.piano:null; }
   function conPiano(){ return G.S.spese.filter(function(r){return !!pianoOf(r);}).concat(G.S.movimenti.filter(function(r){return !!pianoOf(r);})); }
@@ -22,11 +53,7 @@
   function save(){ try{ localStorage.setItem(LS_PN,JSON.stringify({sims:PN.sims.slice(0,40)})); }catch(e){}
     if(G.cloud&&G.cloud.on&&G.cloud.db&&!G.isLocked()){ try{ G.cloud.db.collection('Piani').doc('simulazioni').set({sims:PN.sims.slice(0,40),ts:new Date().toISOString()}).catch(function(){}); }catch(e){} } }
   function round(v){ return Math.round((Number(v)||0)*100)/100; }
-
-  /* ══════════ APERTURA PANNELLI ══════════ */
-  function apri(sel){ G.refresh(); G.openM(sel); }
-  function apriPiano(src){ PN.src=src; apri('#mPnEdit'); }
-  function apriEst(src){ PN.src=src; PN.est=null; apri('#mPnEst'); }
+  function contoLabel(r){ return r?(r.banca==='F'?'Fineco':'Intesa')+' · '+(G.CONTO_LBL[r.conto]||r.conto):''; }
 
   function genera(capitale,tasso,durata,primaData,metodo){
     var C=Number(capitale)||0,n=Math.max(1,parseInt(durata,10)||1),i=(Number(tasso)||0)/100/12;
@@ -42,7 +69,6 @@
   function stimaTasso(p){ var r0=p.righe[0]; if(!r0) return 0; var res0=(Number(r0.res)||0)+(Number(r0.cap)||0); if(!res0) return 0; return (Number(r0.int)||0)/res0*12*100; }
   function interessiAnno(p,anno){ return p.righe.filter(function(x){return String(x.data).slice(0,4)===String(anno);}).reduce(function(a,x){return a+(Number(x.int)||0);},0); }
   function simulInt(res,i,n,rata){ var r=res,tot=0; for(var k=0;k<n;k++){ var inte=r*i,cap=Math.min(r,rata-inte); tot+=inte; r=Math.max(0,r-cap); } return round(tot); }
-
   function analizza(p,dataStr,tipoFin,parziale,importoParz,modo){
     var righe=p.righe,D=G.fromIso(dataStr);
     var passate=righe.filter(function(x){return G.fromIso(x.data)<=D;}),future=righe.filter(function(x){return G.fromIso(x.data)>D;});
@@ -67,10 +93,15 @@
       nuovaRes:round(nuovaRes),nuovaRata:round(nuovaRata),nuovoN:nuovoN,nuoviInt:round(nuoviInt),tasso:round(tasso*100)/100};
   }
 
+  /* ══════════ STILI ══════════ */
   function injectStyle(){
     if(document.getElementById('pn-style')) return;
     var s=document.createElement('style'); s.id='pn-style';
     s.textContent=[
+      'body.locked #pnHost{visibility:hidden!important;pointer-events:none!important}',
+      '#pnHost .modal{position:fixed;inset:0;display:none;place-items:center;background:var(--scrim);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);padding:16px}',
+      '#pnHost .modal.open{display:grid}',
+      '@media (max-width:600px){#pnHost .modal{padding:0;align-items:flex-end}}',
       '.tag.pn-p{color:var(--violet);border-style:solid;font-weight:700}',
       '.tag.pn-m{color:var(--amber);border-style:solid;font-weight:700}',
       '.tag.pn-d{color:var(--warn);border-style:dashed}',
@@ -98,7 +129,7 @@
       '.pn-warn{border:1px solid rgba(255,176,32,.4);background:rgba(255,176,32,.08);border-radius:10px;padding:8px 10px;font-size:11.5px;color:var(--warn);margin-bottom:8px}',
       '.pn-ok{border:1px solid rgba(61,220,132,.4);background:rgba(61,220,132,.08);border-radius:10px;padding:8px 10px;font-size:11.5px;color:var(--ok);margin-bottom:8px}',
       '.pn-empty{padding:22px 12px;text-align:center;color:var(--faint);font-size:12px}',
-      '.pn-mrow{display:grid;grid-template-columns:44px 130px 1fr 110px 90px 34px;gap:6px;align-items:center;margin-bottom:6px}',
+      '.pn-mrow{display:grid;grid-template-columns:44px 140px 1fr 110px 90px 34px;gap:6px;align-items:center;margin-bottom:6px}',
       '.pn-mrow input{padding:4px 6px;font-size:11.5px;border-radius:7px;min-width:0}',
       '.pn-bar{height:8px;border-radius:5px;background:var(--bg2);border:1px solid var(--line);overflow:hidden;margin-top:6px}',
       '.pn-bar i{display:block;height:100%;background:linear-gradient(90deg,var(--violet),var(--lime))}',
@@ -114,7 +145,6 @@
     if(!list.length) list=[['matteo','Matteo'],['marta','Marta'],['camilla','Camilla'],['carlotta','Carlotta']]; return opts(list,sel,'— scegli —'); }
   function dicOpts(sel){ var list=[]; try{ var d=JSON.parse(localStorage.getItem('gf_fisco_v1')); if(d&&d.persone) list=d.persone.filter(function(p){return p.ruolo==='dichiarante';}).map(function(p){return [p.id,p.nome];}); }catch(e){}
     if(!list.length) list=[['matteo','Matteo'],['marta','Marta']]; return opts(list,sel,'— scegli —'); }
-  function contoLabel(r){ return r?(r.banca==='F'?'Fineco':'Intesa')+' · '+(G.CONTO_LBL[r.conto]||r.conto):''; }
 
   /* ══════════ HOOK ══════════ */
   G.on('row.tags',function(o){
@@ -149,13 +179,13 @@
   G.on('drawer.sections',function(o,src){
     if(!src) return '';
     var p=pianoOf(src);
-    if(!p) return '<div class="hr"></div><div class="field"><label>Piano</label><button class="mini" id="pnAttach" data-src="'+G.esc(src.id)+'">📐 Allega piano</button>'+
+    if(!p) return '<div class="hr"></div><div class="field"><label>Piano</label><button class="mini primary" id="pnAttach" data-src="'+G.esc(src.id)+'">📐 Allega piano</button>'+
       '<p class="note" style="margin-top:6px">Finanziamento (calcolo ed estinzione) oppure piano manuale (PayPal, rateizzazioni): nessun calcolo, solo scadenze.</p></div>';
     if(isManuale(p)){
       var riga=p.righe.find(function(x){return String(x.data).slice(0,7)===o.ym;});
       return '<div class="hr"></div><div class="field"><label>Piano manuale · '+G.esc(p.fornitore||'')+' · '+G.esc(contoLabel(src))+'</label>'+
         (riga?'<div class="pn-kv"><span>Rata</span><span>'+G.money(riga.rata)+'</span><span>Stato</span><span>'+(riga.pagata?'pagata':'da pagare')+'</span></div>':'<p class="note">Nessuna rata in questo mese.</p>')+
-        '<div class="mfoot" style="justify-content:flex-start;margin-top:8px"><button class="mini" id="pnOpen" data-src="'+G.esc(src.id)+'">📐 Apri piano</button></div></div>';
+        '<div class="mfoot" style="justify-content:flex-start;margin-top:8px"><button class="mini primary" id="pnOpen" data-src="'+G.esc(src.id)+'">📐 Apri piano</button></div></div>';
     }
     var riga2=p.righe.find(function(x){return String(x.data).slice(0,7)===o.ym;});
     var q=riga2?Math.abs(Math.abs(G.effImporto(src,o.ym))-riga2.rata):0;
@@ -163,8 +193,8 @@
       (riga2?'<div class="pn-kv"><span>Rata da piano</span><span>'+G.money(riga2.rata)+'</span><span>Quota capitale</span><span>'+G.money(riga2.cap)+'</span>'+
         '<span>Quota interessi</span><span class="pos">'+G.money(riga2.int)+'</span><span>Debito residuo</span><span>'+G.money(riga2.res)+'</span></div>':'<p class="note">Nessuna rata del piano in questo mese.</p>')+
       (q>0.02?'<div class="pn-warn" style="margin-top:8px">La rata inserita differisce dal piano di '+G.money(q)+'. Il piano non sovrascrive nulla.</div>':'')+
-      '<div class="mfoot" style="justify-content:flex-start;margin-top:8px"><button class="mini" id="pnOpen" data-src="'+G.esc(src.id)+'">📐 Apri piano</button>'+
-      '<button class="mini primary" id="pnEst" data-src="'+G.esc(src.id)+'">⚡ Simula estinzione</button></div></div>';
+      '<div class="mfoot" style="justify-content:flex-start;margin-top:8px"><button class="mini primary" id="pnOpen" data-src="'+G.esc(src.id)+'">📐 Apri piano</button>'+
+      '<button class="mini" id="pnEst" data-src="'+G.esc(src.id)+'">⚡ Simula estinzione</button></div></div>';
   });
 
   /* ══════════ PANNELLI ══════════ */
@@ -175,7 +205,7 @@
         var daPag=p.righe.filter(function(x){return !x.pagata;}).length;
         return '<div class="pn-card" data-src="'+G.esc(r.id)+'"><div class="hd"><b>'+G.esc(r.nome)+'</b><span class="tag pn-m">manuale</span>'+
           '<span style="font-size:11px;color:var(--muted)">'+G.esc(p.fornitore||'')+' · '+G.esc(contoLabel(r))+'</span><span style="flex:1"></span>'+
-          '<button class="mini pn-open">📐 Apri</button></div>'+
+          '<button class="mini primary pn-open">📐 Apri</button></div>'+
           '<div class="meta">'+G.fmtInt(p.righe.length)+' rate · '+G.fmtInt(daPag)+' da pagare · totale '+G.money(p.righe.reduce(function(a,x){return a+x.rata;},0))+'</div></div>';
       }
       var pass=p.righe.filter(function(x){return x.data<=oggi;}),res=pass.length?pass[pass.length-1].res:((p.meta&&p.meta.capitale)||0);
@@ -184,7 +214,7 @@
       var prox=p.righe.find(function(x){return x.data>oggi;});
       return '<div class="pn-card" data-src="'+G.esc(r.id)+'"><div class="hd"><b>'+G.esc(r.nome)+'</b><span class="tag pn-p">'+G.esc((TIPI.find(function(t){return t[0]===p.tipo;})||['',p.tipo])[1])+'</span>'+
         '<span style="font-size:11px;color:var(--muted)">'+G.esc(contoLabel(r))+' · '+G.fmtInt(p.righe.length)+' rate · tasso '+(p.meta&&p.meta.tasso!=null?p.meta.tasso:round(stimaTasso(p)))+'%</span>'+
-        '<span style="flex:1"></span><button class="mini pn-open">📐 Piano</button><button class="mini primary pn-est">⚡ Estinzione</button></div>'+
+        '<span style="flex:1"></span><button class="mini primary pn-open">📐 Apri</button><button class="mini pn-est">⚡ Estinzione</button></div>'+
         '<div class="meta">Debito residuo oggi <b>'+G.money(res)+'</b> · pagato '+Math.round(pag)+'% · prossima rata '+(prox?G.dmy(G.fromIso(prox.data)):'concluso')+'</div>'+
         '<div class="pn-bar"><i style="width:'+pag.toFixed(1)+'%"></i></div></div>';
     }).join('');
@@ -192,25 +222,25 @@
     return '<div class="modal" id="mPnList"><div class="mcard wide"><h2>Piani <button class="icon x" data-close>✕</button></h2>'+
       '<p class="note">Il piano è un documento allegato: non genera movimenti e non modifica la rata che inserisci tu. Il finanziamento alimenta gli interessi detraibili e l\'estinzione; il piano manuale è solo uno scadenziario.</p>'+
       '<div style="max-height:38vh;overflow-y:auto">'+(rows||'<div class="pn-empty">Nessun piano allegato.</div>')+'</div>'+
-      '<div class="an-sub">Allega un piano</div><div class="fgrid">'+
+      '<div class="an-sub">Allega un piano a una voce</div><div class="fgrid">'+
       '<div class="field"><label>Voce</label><select id="pnSrc">'+opts(cand.map(function(r){return [r.id,r.nome+' · '+contoLabel(r)];}),'','— scegli —')+'</select></div>'+
       '<div class="field"><label>Tipo</label><select id="pnTipo">'+opts(TIPI,'mutuo','')+'</select></div></div>'+
-      '<div class="mfoot" style="justify-content:flex-start"><button class="primary" id="pnNew">📐 Allega</button></div>'+
+      '<div class="mfoot" style="justify-content:flex-start"><button class="primary" id="pnNew">📐 Allega e apri</button></div>'+
       '<div class="mfoot"><button class="primary" data-close>Chiudi</button></div></div></div>';
   }
 
   function panelEdit(){
     var r=rec(PN.src),p=r?pianoOf(r):null;
-    if(!r) return '<div class="modal" id="mPnEdit"><div class="mcard wide"><h2>Piano <button class="icon x" data-close>✕</button></h2><div class="pn-empty">Nessuna voce selezionata: apri un piano da una voce o dall\'elenco.</div><div class="mfoot"><button id="pnBack">← Elenco</button><button class="primary" data-close>Chiudi</button></div></div></div>';
+    if(!r) return '<div class="modal" id="mPnEdit"><div class="mcard wide"><h2>Piano <button class="icon x" data-close>✕</button></h2><div class="pn-empty">Nessuna voce selezionata.</div><div class="mfoot"><button id="pnBack">← Elenco</button><button class="primary" data-close>Chiudi</button></div></div></div>';
     var man=p&&isManuale(p);
     var m=(p&&p.meta)||{capitale:120000,tasso:3.2,durata:240,metodo:'francese',dataPrima:G.iso(new Date())};
     var oggi=G.iso(new Date());
     var body='';
     if(!p){
-      body='<p class="note">Nessun piano su questa voce. Scegli come crearlo.</p>'+
+      body='<p class="note">Nessun piano su questa voce. Scegli come crearlo: il finanziamento calcola le rate e alimenta estinzione e 730; il piano manuale è solo un elenco di scadenze che inserisci tu.</p>'+
         '<div class="mfoot" style="justify-content:flex-start">'+
-        '<button class="primary" id="pnStartFin">✦ Finanziamento: calcola o importa CSV</button>'+
-        '<button id="pnStartMan">📐 Piano manuale: rate a mano</button></div>';
+        '<button class="primary" id="pnStartFin">✦ Finanziamento</button>'+
+        '<button id="pnStartMan">📐 Piano manuale</button></div>';
     } else if(man){
       body='<div class="fgrid"><div class="field"><label>Fornitore reale</label><input type="text" id="pnForn" value="'+G.esc(p.fornitore||'')+'" placeholder="Es. PayPal, Amazon, negozio"></div>'+
         '<div class="field"><label>Nota</label><input type="text" id="pnNotaM" value="'+G.esc(p.nota||'')+'" placeholder="Opzionale"></div></div>'+
@@ -226,11 +256,11 @@
         }).join('')||'<div class="pn-empty">Nessuna rata: premi «＋ Rata».</div>')+'</div>'+
         '<p class="note">Nessun calcolo, nessun tasso, nessun collegamento: le rate sono quelle che inserisci tu.</p>';
     } else {
+      var mx=Math.max.apply(null,[1].concat(p.righe.map(function(z){return Number(z.rata)||0;})));
       var rows=p.righe.map(function(x){
-        var cls=x.data<oggi?'past':(x.data.slice(0,7)===oggi.slice(0,7)?'cur':'');
-        var mx=Math.max.apply(null,[1].concat(p.righe.map(function(z){return z.rata;})));
+        var cls=x.data<oggi?'past':(String(x.data).slice(0,7)===oggi.slice(0,7)?'cur':'');
         return '<tr class="'+cls+'"><td>'+x.n+' · '+G.dmy(G.fromIso(x.data))+'</td><td>'+G.money(x.rata)+'</td><td>'+G.money(x.cap)+'</td><td class="pos">'+G.money(x.int)+'</td><td>'+G.money(x.res)+'</td>'+
-          '<td style="text-align:left"><i style="display:inline-block;height:8px;border-radius:3px;width:'+(x.cap/mx*60).toFixed(1)+'px;background:var(--blue)"></i><i style="display:inline-block;height:8px;border-radius:3px;width:'+(x.int/mx*60).toFixed(1)+'px;background:var(--magenta)"></i></td></tr>';
+          '<td style="text-align:left"><i style="display:inline-block;height:8px;border-radius:3px;width:'+((Number(x.cap)||0)/mx*60).toFixed(1)+'px;background:var(--blue)"></i><i style="display:inline-block;height:8px;border-radius:3px;width:'+((Number(x.int)||0)/mx*60).toFixed(1)+'px;background:var(--magenta)"></i></td></tr>';
       }).join('');
       var err=p.errori||[];
       body='<div class="mfoot" style="justify-content:flex-start"><button class="primary" id="pnImp">⬇ Carica CSV della banca</button>'+
@@ -238,18 +268,18 @@
         '<button class="danger" id="pnDel">🗑 Rimuovi</button></div>'+
         '<input type="file" id="pnFile" accept=".csv,.txt" class="hide">'+
         '<div class="an-sub">Parametri</div><div class="fgrid">'+
-        '<div class="field"><label>Capitale iniziale (€)</label><input type="number" id="pnCap" step="0.01" value="'+m.capitale+'"></div>'+
-        '<div class="field"><label>Tasso annuo (%)</label><input type="number" id="pnTasso" step="0.01" value="'+m.tasso+'"></div>'+
-        '<div class="field"><label>Durata (mesi)</label><input type="number" id="pnDur" step="1" min="1" value="'+m.durata+'"></div>'+
-        '<div class="field"><label>Data prima rata</label><input type="date" id="pnPrima" value="'+m.dataPrima+'"></div>'+
-        '<div class="field"><label>Metodo</label><select id="pnMetodo">'+opts([['francese','Francese · rata costante'],['italiano','Italiano · capitale costante']],m.metodo,'')+'</select></div>'+
+        '<div class="field"><label>Capitale iniziale (€)</label><input type="number" id="pnCap" step="0.01" value="'+(m.capitale||0)+'"></div>'+
+        '<div class="field"><label>Tasso annuo (%)</label><input type="number" id="pnTasso" step="0.01" value="'+(m.tasso||0)+'"></div>'+
+        '<div class="field"><label>Durata (mesi)</label><input type="number" id="pnDur" step="1" min="1" value="'+(m.durata||1)+'"></div>'+
+        '<div class="field"><label>Data prima rata</label><input type="date" id="pnPrima" value="'+G.esc(m.dataPrima||oggi)+'"></div>'+
+        '<div class="field"><label>Metodo</label><select id="pnMetodo">'+opts([['francese','Francese · rata costante'],['italiano','Italiano · capitale costante']],m.metodo||'francese','')+'</select></div>'+
         '<div class="field"><label>Tipo</label><select id="pnTipoE">'+opts(TIPI.filter(function(t){return t[0]!=='manuale';}),p.tipo||'mutuo','')+'</select></div></div>'+
         '<div class="an-sub">Intestazione 730 (quota interessi)</div><div class="fgrid">'+
         '<div class="field"><label>Intestatario</label><select id="pnInt">'+personeOpts((p.fisco&&p.fisco.intestatario)||'')+'</select></div>'+
         '<div class="field"><label>Chi scarica</label><select id="pnDic">'+dicOpts((p.fisco&&p.fisco.dichiarante)||'')+'</select></div>'+
         '<div class="field"><label>Quota (%)</label><input type="number" id="pnQuota" min="1" max="100" value="'+((p.fisco&&p.fisco.quota)||100)+'"></div>'+
         '<div class="field"><label>&nbsp;</label><button class="mini" id="pnFiscoSave" style="width:100%">💾 Salva intestazione</button></div></div>'+
-        (err.length?'<div class="pn-warn">'+err.length+' anomalie: '+G.esc(err.slice(0,4).join(' · '))+'</div>':'<p class="pn-ok">Controlli superati.</p>')+
+        (err.length?'<div class="pn-warn">'+err.length+' anomalie: '+G.esc(err.slice(0,4).join(' · '))+'</div>':'<p class="pn-ok">Controlli superati: rate, capitale, interessi e residuo coerenti.</p>')+
         '<div class="an-sub">Rate ('+p.righe.length+')</div>'+
         '<div style="max-height:34vh;overflow:auto">'+(p.righe.length?'<table class="pn-tb"><tr><th>Rata</th><th>Totale</th><th>Capitale</th><th>Interessi</th><th>Residuo</th><th>Composizione</th></tr>'+rows+'</table>':'<div class="pn-empty">Nessuna rata: carica il CSV o calcolalo.</div>')+'</div>';
     }
@@ -288,8 +318,8 @@
         '<div class="pn-kv"><span>Esborso</span><span>'+G.money(s.res.esborso)+'</span><span>Interessi risparmiati</span><span>'+G.money(s.res.intRisparmiati)+'</span>'+
         '<span>Penale</span><span>'+G.money(s.res.penale)+'</span><span>Detrazione persa</span><span>'+G.money(s.res.detrPersa)+'</span></div></div>';
     }).join('');
-    return '<div class="modal" id="mPnEst"><div class="mcard wide"><h2>Estinzione anticipata · '+G.esc(r.nome)+' · '+G.esc(contoLabel(r))+' <button class="icon x" data-close>✕</button></h2>'+
-      '<div class="fgrid"><div class="field"><label>Data di estinzione</label><input type="date" id="pnEData" value="'+data+'"></div>'+
+    return '<div class="modal" id="mPnEst"><div class="mcard wide"><h2>Estinzione · '+G.esc(r.nome)+' · '+G.esc(contoLabel(r))+' <button class="icon x" data-close>✕</button></h2>'+
+      '<div class="fgrid"><div class="field"><label>Data di estinzione</label><input type="date" id="pnEData" value="'+G.esc(data)+'"></div>'+
       '<div class="field"><label>Tipo finanziamento</label><select id="pnETipo">'+opts(TIPI.filter(function(t){return t[0]!=='manuale';}),tipo,'')+'</select></div>'+
       '<div class="field"><label>Importo parziale (€)</label><input type="number" id="pnEImp" step="0.01" min="0" value="'+imp+'"'+(parz?'':' disabled')+'></div>'+
       '<div class="field"><label>Modalità</label><select id="pnEModo"'+(parz?'':' disabled')+'>'+opts([['durata','Accorcia la durata'],['rata','Riduci la rata']],modo,'')+'</select></div></div>'+
@@ -308,8 +338,6 @@
       '<div style="max-height:26vh;overflow-y:auto">'+(simRows||'<div class="pn-empty">Nessuno scenario salvato.</div>')+'</div>'+
       '<div class="mfoot"><button class="primary" data-close>Chiudi</button></div></div></div>';
   }
-
-  G.on('panels.html',function(){ return panelList()+panelEdit()+panelEst(); });
 
   /* ══════════ CSV ══════════ */
   function parsePiano(txt){
@@ -367,9 +395,11 @@
     var net=document.getElementById('pnENetto'); if(net){ net.textContent=G.money(a.netto); net.className='net '+(a.netto>0?'pos':'neg'); }
     G.setHTML('pnEKv',kvEst(a));
   }
-  function leggiRigheManuali(){
+  function leggiManuali(){
     var r=rec(PN.src),p=r?pianoOf(r):null; if(!p) return null;
-    p.fornitore=G.getVal('pnForn').trim(); p.nota=G.getVal('pnNotaM').trim();
+    var fn=document.getElementById('pnForn'),nt=document.getElementById('pnNotaM');
+    if(fn) p.fornitore=fn.value.trim();
+    if(nt) p.nota=nt.value.trim();
     document.querySelectorAll('#mPnEdit .pn-mrow[data-i]').forEach(function(row){
       var x=p.righe[+row.dataset.i]; if(!x) return;
       x.data=row.querySelector('.pn-md').value||x.data;
@@ -384,49 +414,48 @@
   function bindOnce(){
     document.addEventListener('click',function(ev){
       var t=ev.target;
-      var cl=t.closest('#mPnList [data-close],#mPnEdit [data-close],#mPnEst [data-close]');
+      var cl=t.closest('#pnHost [data-close]');
       if(cl){ var m=cl.closest('.modal'); if(m) m.classList.remove('open'); return; }
 
-      if(t.closest('#pnBtn')){ apri('#mPnList'); return; }
-      if(t.closest('#pnBack')){ apri('#mPnList'); return; }
-      if(t.closest('#pnEBack')){ apriPiano(PN.src); return; }
-      var at=t.closest('#pnAttach'); if(at){ apriPiano(at.dataset.src); return; }
-      var po=t.closest('#pnOpen'); if(po){ apriPiano(po.dataset.src); return; }
-      var pe=t.closest('#pnEst'); if(pe){ apriEst(pe.dataset.src); return; }
-      var co=t.closest('.pn-open'); if(co){ apriPiano(co.closest('.pn-card').dataset.src); return; }
-      var ce=t.closest('.pn-est'); if(ce){ apriEst(ce.closest('.pn-card').dataset.src); return; }
+      if(t.closest('#pnBtn')){ show('mPnList',panelList); return; }
+      if(t.closest('#pnBack')){ hide('mPnEdit'); show('mPnList',panelList); return; }
+      if(t.closest('#pnEBack')){ hide('mPnEst'); apriPiano(PN.src); return; }
+      var at=t.closest('#pnAttach'); if(at){ G.closeDrawer(); apriPiano(at.dataset.src); return; }
+      var po=t.closest('#pnOpen'); if(po){ G.closeDrawer(); apriPiano(po.dataset.src); return; }
+      var pe=t.closest('#pnEst'); if(pe){ G.closeDrawer(); apriEst(pe.dataset.src); return; }
+      var co=t.closest('.pn-open'); if(co){ hide('mPnList'); apriPiano(co.closest('.pn-card').dataset.src); return; }
+      var ce=t.closest('.pn-est'); if(ce){ hide('mPnList'); apriEst(ce.closest('.pn-card').dataset.src); return; }
 
       if(t.closest('#pnNew')){
         var s=G.getVal('pnSrc'); if(!s){ G.toast('Scegli una voce','warn'); return; }
         var tipo=G.getVal('pnTipo')||'mutuo',r=rec(s); if(!r) return;
         PN.src=s; PN.nuovoTipo=tipo;
         if(tipo==='manuale') writePiano(r,[],{},'manuale',[],'');
-        apri('#mPnEdit'); return;
+        hide('mPnList'); show('mPnEdit',panelEdit); return;
       }
       if(t.closest('#pnStartMan')){ var r0=rec(PN.src); if(!r0) return;
         writePiano(r0,[],{},'manuale',[],''); apriPiano(PN.src); return; }
-      if(t.closest('#pnStartFin')){ var r0b=rec(PN.src); if(!r0b) return;
+      if(t.closest('#pnStartFin')){ var r1=rec(PN.src); if(!r1) return;
         var meta0={capitale:120000,tasso:3.2,durata:240,dataPrima:G.iso(new Date()),metodo:'francese'};
-        writePiano(r0b,genera(meta0.capitale,meta0.tasso,meta0.durata,meta0.dataPrima,meta0.metodo),meta0,PN.nuovoTipo==='manuale'?'mutuo':PN.nuovoTipo,[]);
+        writePiano(r1,genera(meta0.capitale,meta0.tasso,meta0.durata,meta0.dataPrima,meta0.metodo),meta0,PN.nuovoTipo==='manuale'?'mutuo':PN.nuovoTipo,[]);
         apriPiano(PN.src); return; }
-
       if(t.closest('#pnToggleTipo')){ var r2=rec(PN.src),p2=pianoOf(r2); if(!p2) return;
         var nuovo=isManuale(p2)?'mutuo':'manuale';
         G.mutate(function(){ p2.tipo=nuovo; r2.extra.piano=p2; G.cloudSet(G.recordCol(r2),r2); },'Tipo piano: '+nuovo);
         apriPiano(PN.src); return; }
-      if(t.closest('#pnMAdd')){ var p3=leggiRigheManuali(); if(!p3) return;
-        var r3=rec(PN.src);
+
+      if(t.closest('#pnMAdd')){ var p3=leggiManuali(); if(!p3) return; var r3=rec(PN.src);
         p3.righe.push({n:p3.righe.length+1,data:G.iso(new Date()),rata:0,cap:0,int:0,res:0,nota:'',pagata:false});
         G.mutate(function(){ r3.extra.piano=p3; G.cloudSet(G.recordCol(r3),r3); },'Rata aggiunta');
-        apriPiano(PN.src); return; }
-      if(t.closest('#pnMSave')){ var p4=leggiRigheManuali(); if(!p4) return;
-        var r4=rec(PN.src);
+        apriPiano(PN.src);
+        setTimeout(function(){ var last=document.querySelector('#mPnEdit .pn-mrow[data-i]:last-child .pn-md'); if(last) last.focus(); },80);
+        return; }
+      if(t.closest('#pnMSave')){ var p4=leggiManuali(); if(!p4) return; var r4=rec(PN.src);
         p4.righe.sort(function(a,b){return a.data<b.data?-1:1;}); p4.righe.forEach(function(x,i){x.n=i+1;});
         G.mutate(function(){ r4.extra.piano=p4; G.cloudSet(G.recordCol(r4),r4); },'Piano manuale salvato');
         apriPiano(PN.src); return; }
       var md=t.closest('.pn-mdel');
-      if(md){ var p5=leggiRigheManuali(); if(!p5) return;
-        var r5=rec(PN.src);
+      if(md){ var p5=leggiManuali(); if(!p5) return; var r5=rec(PN.src);
         p5.righe.splice(+md.closest('.pn-mrow').dataset.i,1); p5.righe.forEach(function(x,i){x.n=i+1;});
         G.mutate(function(){ r5.extra.piano=p5; G.cloudSet(G.recordCol(r5),r5); },'Rata rimossa');
         apriPiano(PN.src); return; }
@@ -441,19 +470,19 @@
       if(t.closest('#pnDel')){ var r7=rec(PN.src);
         if(r7&&window.confirm('Rimuovere il piano? La rata nel registro non cambia.')){
           G.mutate(function(){ delete r7.extra.piano; G.cloudSet(G.recordCol(r7),r7); },'Piano rimosso');
-          apri('#mPnList'); } return; }
+          hide('mPnEdit'); show('mPnList',panelList); } return; }
       if(t.closest('#pnFiscoSave')){ var r8=rec(PN.src),p8=pianoOf(r8); if(!p8) return;
         G.mutate(function(){ p8.fisco={intestatario:G.getVal('pnInt'),dichiarante:G.getVal('pnDic'),quota:parseFloat(G.getVal('pnQuota'))||100,split:true}; r8.extra.piano=p8; G.cloudSet(G.recordCol(r8),r8); },'Intestazione 730 salvata');
         apriPiano(PN.src); return; }
-      if(t.closest('#pnEst2')){ apriEst(PN.src); return; }
+      if(t.closest('#pnEst2')){ hide('mPnEdit'); apriEst(PN.src); return; }
 
       if(t.closest('#pnESave')){ var r9=rec(PN.src),p9=pianoOf(r9); if(!p9) return;
         var nome=G.getVal('pnENome').trim()||('Scenario '+(PN.sims.length+1)),e2=PN.est||{};
         var res=analizza(p9,e2.data||G.iso(new Date()),e2.tipo||p9.tipo,!!e2.parziale,e2.importo||0,e2.modo||'durata');
         PN.sims.unshift({id:G.uid(),src:PN.src,nome:nome,res:res,at:new Date().toISOString()});
-        save(); apri('#mPnEst'); G.toast('Scenario salvato: '+nome); return; }
+        save(); show('mPnEst',panelEst); G.toast('Scenario salvato: '+nome); return; }
       var sd=t.closest('.pn-sdel');
-      if(sd){ PN.sims=PN.sims.filter(function(x){return x.id!==sd.closest('.pn-sim').dataset.sid;}); save(); apri('#mPnEst'); return; }
+      if(sd){ PN.sims=PN.sims.filter(function(x){return x.id!==sd.closest('.pn-sim').dataset.sid;}); save(); show('mPnEst',panelEst); return; }
     });
 
     document.addEventListener('change',function(ev){
@@ -471,11 +500,10 @@
           if(res.errori.length) G.toast(res.errori.length+' anomalie: vedi il riquadro','warn');
           apriPiano(PN.src); t.value=''; };
         rd.readAsText(file); return; }
-      if(t.id==='pnETipo'){ PN.est=PN.est||{}; PN.est.tipo=t.value; apri('#mPnEst'); return; }
+      if(t.id==='pnETipo'){ PN.est=PN.est||{}; PN.est.tipo=t.value; show('mPnEst',panelEst); return; }
       if(t.id==='pnEParz'){
-        PN.est=PN.est||{}; PN.est.parziale=t.checked;
-        PN.est.data=G.getVal('pnEData')||G.iso(new Date());
-        PN.est.tipo=G.getVal('pnETipo'); PN.est.importo=parseFloat(G.getVal('pnEImp'))||0; PN.est.modo=G.getVal('pnEModo')||'durata';
+        PN.est={data:G.getVal('pnEData')||G.iso(new Date()),tipo:G.getVal('pnETipo'),parziale:t.checked,
+          importo:parseFloat(G.getVal('pnEImp'))||0,modo:G.getVal('pnEModo')||'durata'};
         var impEl=document.getElementById('pnEImp'),modoEl=document.getElementById('pnEModo');
         if(impEl) impEl.disabled=!t.checked; if(modoEl) modoEl.disabled=!t.checked;
         aggiornaEst(); return; }
@@ -491,9 +519,10 @@
 
   /* ══════════ AVVIO ══════════ */
   function start(){
-    if(PN.initialized) return;
-    PN.initialized=true; injectStyle(); load(); bindOnce(); G.refresh();
+    if(PN.ready) return;
+    PN.ready=true; injectStyle(); load(); host(); bindOnce();
+    G.refresh();
   }
-  G.on('lifecycle.init',function(){ start(); G.toast('Modulo piani attivo · '+conPiano().length+' piani allegati'); });
-  if(G.S&&G.S.spese&&G.S.spese.length&&!PN.initialized) start();
+  G.on('lifecycle.init',function(){ start(); G.toast('Modulo piani pronto · '+conPiano().length+' piani allegati'); });
+  if(G.S&&G.S.spese&&G.S.spese.length&&!PN.ready) start();
 })();
