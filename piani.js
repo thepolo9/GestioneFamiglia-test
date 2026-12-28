@@ -1167,4 +1167,11 @@
     G.toast('Piani pronti · ' + conPiano().length + ' sulle voci · ' + PN.lib.length + ' ipotetici · archivio attivo');
   });
   if (G.S && G.S.spese && G.S.spese.length && !PN.ready) start();
+   G.on('lifecycle.afterRender', function () {
+    var open = document.querySelector('#pnHost .modal.open');
+    if (!open || open.contains(document.activeElement)) return;
+    var map = { mPnList: panelList, mPnEdit: panelEdit, mPnEst: panelEst, mPnScad: panelScad, mPnCmp: panelCmp };
+    var b = map[open.id];
+    if (b) show(open.id, b);
+  });
 })();
