@@ -1153,4 +1153,10 @@
   }
   G.on('lifecycle.init', function () { start(); G.toast('730 pronto · spese · fondo pensione · riepilogo · regole'); });
   if (G.S && G.S.spese && G.S.spese.length && !FX.ready) start();
+   G.on('lifecycle.afterRender', function () {
+    var open = document.querySelector('#fxHost .modal.open');
+    if (!open || open.contains(document.activeElement)) return;
+    FX.cache = null;
+    paint(true);
+  });
 })();
