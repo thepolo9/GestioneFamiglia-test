@@ -1018,6 +1018,104 @@ function disabled(id,yes){ var n=el(id); if(n) n.disabled=!!yes; }
    l'ambiente si riconosce da solo. La produzione non viene mai toccata. */
 var GF_IS_TEST = /(^|[.-])test([.-]|$)/.test(location.hostname) || /-test(\/|$)/.test(location.pathname);
 function gfColl(n){ return GF_IS_TEST ? 'test_' + n : n; }
+ /* ══════════ FINESTRE DEI MODULI NON BLOCCANTI ══════════
+   I pannelli dei moduli diventano finestre agganciate: non coprono
+   l'intestazione, non intercettano i click sul registro, si trascinano
+   dalla testata e restano aperte quando cambi mese o filtri. */
+var GF_DOCK_HOSTS = ['alHost', 'pnHost', 'fxHost', 'clHost', 'bkHost'];
+var GF_DOCK_HUE = { alHost: '--cyan', pnHost: '--violet', fxHost: '--green', clHost: '--magenta', bkHost: '--blue' };
+var gfDockPos = {}, gfDockDrag = null;
+function gfDockSel(cls) {
+  return GF_DOCK_HOSTS.map(function (h) { return '#' + h + ' ' + cls; }).join(',');
+}
+function gfDockOffset() {
+  var h = qs('header.app');
+  var top = h ? h.offsetHeight : 200;
+  document.documentElement.style.setProperty('--gfdock', top + 'px');
+}
+function gfDockApply() {
+  GF_DOCK_HOSTS.forEach(function (h) {
+    var host = el(h); if (!host) return;
+    Array.prototype.forEach.call(host.querySelectorAll('.modal.open'), function (m) {
+      var card = m.querySelector('.mcard'); if (!card) return;
+      var p = gfDockPos[m.id] || { x: 0, y: 0 };
+      var r = card.getBoundingClientRect();
+      var maxX = Math.max(0, window.innerWidth - r.width - 8);
+      var maxY = Math.max(0, window.innerHeight - r.height - 8);
+      p.x = Math.min(Math.max(p.x, -r.left + 8), maxX - r.left + 8);
+      p.y = Math.min(Math.max(p.y, -r.top + 8), maxY - r.top + 8);
+      if (!isFinite(p.x)) p.x = 0;
+      if (!isFinite(p.y)) p.y = 0;
+      gfDockPos[m.id] = p;
+      card.style.transform = 'translate(' + p.x + 'px,' + p.y + 'px)';
+    });
+  });
+}
+function gfDockInit() {
+  if (el('gf-dock-style')) return;
+  var s = document.createElement('style');
+  s.id = 'gf-dock-style';
+  s.textContent = [
+    gfDockSel('.modal') + '{background:transparent!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;pointer-events:none!important;z-index:82!important;place-items:start center!important;padding:calc(var(--gfdock,200px) + 10px) 12px 12px!important;align-items:start!important}',
+    gfDockSel('.mcard') + '{pointer-events:auto!important;max-height:calc(100vh - var(--gfdock,200px) - 26px)!important;box-shadow:0 28px 70px -22px rgba(0,0,0,.85),0 0 0 1px var(--line2)!important;border-top:3px solid var(--dockhue,var(--blue))!important;transition:box-shadow .18s}',
+    gfDockSel('.mcard h2') + '{cursor:grab;user-select:none;touch-action:none;padding-bottom:8px;border-bottom:1px dashed var(--line);margin-bottom:10px}',
+    gfDockSel('.mcard h2::after') + '{content:"trascina";margin-left:auto;font:500 9.5px/1 var(--body);letter-spacing:.6px;text-transform:uppercase;color:var(--faint);order:9}',
+    gfDockSel('.mcard h2 .x') + '{order:10;margin-left:8px}',
+    '#alHost .mcard{--dockhue:var(--cyan)}',
+    '#pnHost .mcard{--dockhue:var(--violet)}',
+    '#fxHost .mcard{--dockhue:var(--green)}',
+    '#clHost .mcard{--dockhue:var(--magenta)}',
+    '#bkHost .mcard{--dockhue:var(--blue)}',
+    '#toasts{z-index:900!important}',
+    '.veil{z-index:1000!important}',
+    '#gfEnvBadge{z-index:1100!important}',
+    '@media (max-width:980px){' + gfDockSel('.modal') + '{place-items:end center!important;padding:0 0 calc(8px + var(--sab))!important;align-items:end!important}' + gfDockSel('.mcard') + '{max-height:72vh!important;width:100%!important;border-radius:18px 18px 0 0!important}' + gfDockSel('.mcard h2::after') + '{content:""}' + '}'
+  ].join('\n');
+  document.head.appendChild(s);
+  gfDockOffset();
+  var sel = GF_DOCK_HOSTS.map(function (h) { return '#' + h + ' .mcard h2'; }).join(',');
+  document.addEventListener('pointerdown', function (e) {
+    if (window.matchMedia('(max-width:980px)').matches) return;
+    var h = e.target.closest(sel);
+    if (!h) return;
+    if (e.target.closest('button,select,input,a')) return;
+    var card = h.closest('.mcard'), m = card.closest('.modal');
+    var p = gfDockPos[m.id] || { x: 0, y: 0 };
+    gfDockDrag = { card: card, id: m.id, dx: e.clientX - p.x, dy: e.clientY - p.y };
+    h.style.cursor = 'grabbing';
+    try { h.setPointerCapture(e.pointerId); } catch (err) {}
+    e.preventDefault();
+  });
+  document.addEventListener('pointermove', function (e) {
+    if (!gfDockDrag) return;
+    var x = e.clientX - gfDockDrag.dx, y = e.clientY - gfDockDrag.dy;
+    gfDockPos[gfDockDrag.id] = { x: x, y: y };
+    gfDockDrag.card.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+  });
+  function end() {
+    if (!gfDockDrag) return;
+    var h = gfDockDrag.card.querySelector('h2');
+    if (h) h.style.cursor = '';
+    gfDockDrag = null;
+    gfDockApply();
+  }
+  document.addEventListener('pointerup', end);
+  document.addEventListener('pointercancel', end);
+  window.addEventListener('resize', function () { gfDockOffset(); gfDockApply(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var open = null;
+    GF_DOCK_HOSTS.forEach(function (h) {
+      var host = el(h); if (!host) return;
+      var m = host.querySelector('.modal.open');
+      if (m) open = m;
+    });
+    if (open && !qsa('.modal.open').some(function (x) { return !GF_DOCK_HOSTS.some(function (h) { return x.closest('#' + h); }); })) {
+      open.classList.remove('open');
+      e.stopPropagation();
+    }
+  }, true);
+}
  /* ══════════ SCRITTURA PER CAMPO ══════════
    Ogni modifica invia solo il campo toccato. I campi dei moduli portano
    un orario: al merge vince l'ultima modifica, mai "il locale" o "il cloud".
@@ -1133,7 +1231,7 @@ var upcomingHidden=false, cloudBannerHidden=false, notifyBannerHidden=false;
 var cloud={on:false,db:null,unsub:[],ids:{ric:new Set(),uni:new Set()},counts:{ric:0,uni:0},cfg:null,src:null,lastDiag:null,bootstrapped:false};
 var auth={user:null,ready:false,booting:null,localOnly:false};
 var formCtx=null,formOv={},drawerCtx=null,drawerMeta=null,delCtx=null,confirmCb=null,modScopeCb=null;
-var flashKeys=[], ocCtx=null, _gfZ=80;
+var flashKeys=[], ocCtx=null, _gfZ=84;
 
 /* ══════════ UTILITÀ ══════════ */
 function pad(n){ return String(n).padStart(2,'0'); }
@@ -2395,7 +2493,8 @@ function render(){
   setText('stCounts',fmtInt(S.spese.length)+' ricorrenti · '+fmtInt(S.movimenti.length)+' una tantum');
   document.body.classList.toggle('compact',S.density==='compatto');
   updateSelectionUI(); updateSyncUI();
-  gfEmit('lifecycle.afterRender');
+    gfEmit('lifecycle.afterRender');
+  if (typeof gfDockApply === 'function') gfDockApply();
 }
 function renderChips(){
   var chips=[];
@@ -3672,7 +3771,7 @@ function loadModules(done){
     document.documentElement.dataset.theme=S.theme;
     setText('btnTheme',S.theme==='dark'?'🌙':'☀️');
     setVal('clCfg',DEFAULT_CFG_TEXT);
-    updateSyncUI(); gfEnvBadge(); bindEvents(); syncControls(); syncNotifyControls(); render();
+    updateSyncUI(); gfEnvBadge(); bindEvents(); syncControls(); syncNotifyControls(); gfDockInit(); render();
     cloudUIStatus(); diagRender(); renderAuthPanel(); updateUndoUI();
     registerSW(); restartNotifyTimer();
     if(location.hash==='#scadenze') setTimeout(showUpcoming,600);
