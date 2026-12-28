@@ -35,6 +35,7 @@
         '<p class="note warn">' + G.esc(e && e.message ? e.message : String(e)) + '</p></div></div>';
     }
     slot.innerHTML = html;
+    if (id === 'mAlCont') AL.missCache = null;
     var m = slot.querySelector('.modal');
     if (!m) return false;
     m.classList.add('open');
@@ -442,10 +443,9 @@
     Object.keys(map).forEach(function (k) { n += (map[k].rows || []).length; });
     return [modOf(r), String(n), String(tplOf(r).length)];
   });
-  G.on('toolbar.buttons', function () {
-    var miss = recuperabili().length;
+    G.on('toolbar.buttons', function () {
     return '<button class="' + (AL.soloCont ? 'on' : '') + '" id="alBtn" title="Voci con dettaglio allegato">Dettaglio <b>' +
-      G.fmtInt(contenitori().length) + '</b>' + (miss ? ' <b style="color:var(--warn)">' + miss + '</b>' : '') + '</button>';
+      G.fmtInt(contenitori().length) + '</b></button>';
   });
   G.on('drawer.sections', function (o, src) {
     if (!src) return '';
@@ -493,7 +493,7 @@
         (cov.vuoti ? ' · <b style="color:var(--warn)">' + G.fmtInt(cov.vuoti) + ' mesi da compilare</b>' : '') + '</div>' +
         '<div class="al-bar"><i style="width:' + pct + '%"></i></div></div>';
     }).join('');
-    var miss = recuperabili();
+    var miss = AL.missCache || (AL.missCache = recuperabili());
     var recBox = miss.length
       ? '<div class="al-warn"><b>' + miss.length + ' voci hanno dettagli nell archivio ma non sulla voce.</b><br>' +
         miss.map(function (m) { return G.esc(m.nome) + ' · ' + Object.keys(m.pack.det || {}).length + ' mesi · ' + G.esc(m.fonte); }).join('<br>') +
