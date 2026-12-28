@@ -866,4 +866,11 @@
   }
   G.on('lifecycle.init', function () { start(); G.toast('Estratto conto pronto · ' + BK.profili.length + ' profili'); });
   if (G.S && G.S.spese && G.S.spese.length && !BK.ready) start();
+   G.on('lifecycle.afterRender', function () {
+    var open = document.querySelector('#bkHost .modal.open');
+    if (!open || open.contains(document.activeElement)) return;
+    var map = { mBkWiz: panelWiz, mBkRighe: panelRighe, mBkProf: panelProf, mBkRic: panelRic, mBkStor: panelStor };
+    var b = map[open.id];
+    if (b) show(open.id, b);
+  });
 })();
