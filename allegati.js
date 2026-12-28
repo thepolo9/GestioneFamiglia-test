@@ -1007,4 +1007,11 @@
   }
   G.on('lifecycle.init', function () { start(); G.toast('Dettaglio pronto · ' + contenitori().length + ' contenitori · archivio attivo'); });
   if (G.S && G.S.spese && G.S.spese.length && !AL.ready) start();
+   G.on('lifecycle.afterRender', function () {
+    var open = document.querySelector('#alHost .modal.open');
+    if (!open || open.contains(document.activeElement)) return;
+    var map = { mAlCont: panelCont, mAlMese: panelMese, mAlImp: panelImp, mAlCat: panelCat };
+    var b = map[open.id];
+    if (b) show(open.id, b);
+  });
 })();
