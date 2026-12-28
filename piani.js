@@ -35,6 +35,7 @@
         '<p class="note warn">' + G.esc(e && e.message ? e.message : String(e)) + '</p></div></div>';
     }
     slot.innerHTML = html;
+    if (id === 'mPnList') PN.missCache = null;
     var m = slot.querySelector('.modal');
     if (!m) return false;
     m.classList.add('open');
@@ -357,10 +358,9 @@
     });
     return out;
   });
-  G.on('toolbar.buttons', function () {
-    var miss = recuperabili().length;
-    return '<button id="pnBtn" title="Piani reali, manuali e ipotetici">Piani <b>' + G.fmtInt(conPiano().length + PN.lib.length) + '</b>' +
-      (miss ? ' <b style="color:var(--warn)">' + miss + '</b>' : '') + '</button>' +
+    G.on('toolbar.buttons', function () {
+    return '<button id="pnBtn" title="Piani reali, manuali e ipotetici">Piani <b>' +
+      G.fmtInt(conPiano().length + PN.lib.length) + '</b></button>' +
       '<button id="pnScad" title="Scadenziario unificato">Scadenze</button>';
   });
   G.on('drawer.sections', function (o, src) {
@@ -452,7 +452,7 @@
         '<button class="mini danger pn-ldel">x</button></div>' +
         '<div class="meta">Rata ' + G.money(l.righe[0] ? l.righe[0].rata : 0) + ' · totale ' + G.money(tot) + ' · interessi ' + G.money(it) + ' · non entra nel 730</div></div>';
     }).join('');
-    var miss = recuperabili();
+    var miss = PN.missCache || (PN.missCache = recuperabili());
     var recBox = miss.length
       ? '<div class="pn-warn"><b>' + miss.length + ' piani trovati ma non sulla voce.</b><br>' +
         miss.map(function (m) { return G.esc(m.nome) + ' · ' + G.fmtInt(m.p.righe.length) + ' rate · ' + G.esc(m.fonte); }).join('<br>') +
