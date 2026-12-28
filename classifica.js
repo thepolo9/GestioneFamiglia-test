@@ -819,4 +819,11 @@
   }
   G.on('lifecycle.init', function () { start(); G.toast('Classificazione pronta · anagrafica, contesti, coda'); });
   if (G.S && G.S.spese && G.S.spese.length && !CL.ready) start();
+   G.on('lifecycle.afterRender', function () {
+    var open = document.querySelector('#clHost .modal.open');
+    if (!open || open.contains(document.activeElement)) return;
+    var map = { mClCat: panelCat, mClForn: panelForn, mClCtx: panelCtx };
+    var b = map[open.id];
+    if (b) show(open.id, b);
+  });
 })();
